@@ -380,6 +380,33 @@ app.post("/api/admin/blast", adminAuth, async (req, res) => {
   res.json({ ok: true, sent, total: phones.length, failed: failed.length });
 });
 
+// open slots for a day — same math as the client's picker (hours minus
+// bookings/pendings minus blocks, minus the booking lead-time on "today"),
+// so the fill-the-day message can name real times. The shop runs on
+// Pacific time regardless of where the server lives.
+const SHOP_TZ = "America/Los_Angeles";
+const shopNow = () => new Date(new Date().toLocaleString("en-US", { timeZone: SHOP_TZ }));
+const dayISO = d =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const fmtMin = min => {
+  const h = Math.floor(min / 60), m = min % 60;
+  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"}`;
+};
+app.get("/api/admin/openings", adminAuth, (req, res) => {
+  const now = shopNow();
+  const dateISO = req.query.date || dayISO(now);
+  const h = CONFIG.hours[new Date(dateISO + "T12:00:00").getDay()];
+  const svc = CONFIG.services.find(s => !s.request && s.bookable !== false);
+  if (!h || !svc) return res.json({ dateISO, closed: true, times: [] });
+  const cutoff = dateISO === dayISO(now)
+    ? now.getHours() * 60 + now.getMinutes() + (CONFIG.minLeadMinutes || 0) : -1;
+  const times = [];
+  for (let t = h.open * 60; t + svc.mins <= h.close * 60; t += CONFIG.slotMinutes) {
+    if (t >= cutoff && !slotTaken(dateISO, t, svc.mins)) times.push(fmtMin(t));
+  }
+  res.json({ dateISO, closed: false, times });
+});
+
 // hard-delete a booking — for test entries and mistakes (decline cancels,
 // delete erases entirely: history, client profile, stats)
 app.delete("/api/admin/bookings/:id", adminAuth, (req, res) => {

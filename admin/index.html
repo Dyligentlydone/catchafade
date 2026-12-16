@@ -91,6 +91,13 @@
     #blast-count { color:var(--cream); font-weight:700; }
     .tpls { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
     .tpls button { padding:7px 12px; font-size:11px; }
+    /* tap-through send queue — texts go from Chris's own Messages app */
+    #queue { margin-top:14px; border-top:1px dashed var(--line); padding-top:14px; }
+    #q-line { font-weight:700; color:var(--cream); margin-bottom:10px; }
+    #q-open { display:block; text-align:center; text-decoration:none; }
+    #q-list { margin-top:12px; font-size:.8rem; color:var(--gray); line-height:1.8; }
+    #q-list .done { opacity:.4; text-decoration:line-through; }
+    #q-list .cur { color:var(--cream); font-weight:700; }
     /* calendar */
     .cal-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
     .cal-title { font-family:"Bebas Neue"; font-size:22px; letter-spacing:2px; }
@@ -188,12 +195,22 @@
           <button data-tpl="slow">Slow week</button>
           <button data-tpl="first">First-timer 50% off</button>
         </div>
+        <div class="row"><button class="btn-red" id="fill-today">Fill today — use real open slots</button></div>
         <textarea id="blast-msg" placeholder="Type the blast…"></textarea>
         <div class="blast-meta">
-          <span>Replies go to your number — it's in the message.</span>
+          <span>Sent from YOUR phone — replies land in your Messages.</span>
           <span id="blast-count"></span>
         </div>
-        <div class="row"><button class="btn-red" id="blast-send">Send to all clients</button></div>
+        <div class="row"><button class="btn-red" id="queue-start">Start send queue</button></div>
+        <div id="queue" hidden>
+          <div id="q-line"></div>
+          <a id="q-open" class="btn-red" target="_blank" rel="noopener">Open text →</a>
+          <div class="row" style="margin-top:8px;gap:8px">
+            <button id="q-next">Next →</button>
+            <button id="q-exit">Done</button>
+          </div>
+          <div id="q-list"></div>
+        </div>
         <div class="muted" id="blast-status" style="margin-top:8px"></div>
       </div>
     </div>
@@ -428,24 +445,53 @@ function loadPromo(){
 }
 document.querySelectorAll(".tpls button").forEach(b =>
   b.addEventListener("click", () => { $("#blast-msg").value = TEMPLATES[b.dataset.tpl](); }));
-$("#blast-send").addEventListener("click", async () => {
+/* fill today — server names the real open slots, message writes itself */
+$("#fill-today").addEventListener("click", async () => {
+  try {
+    const o = await api("/api/admin/openings");
+    if (o.closed) { toast("Closed today — nothing to fill."); return; }
+    if (!o.times.length) { toast("Booked solid today — no openings."); return; }
+    $("#blast-msg").value =
+      `Chris has openings TODAY at ${o.times.join(", ")} — first come first served, reply to grab one.`;
+    $("#blast-status").textContent = `${o.times.length} open slot${o.times.length === 1 ? "" : "s"} today.`;
+  } catch (e) { toast(e.message); }
+});
+
+/* tap-through queue — each tap opens Chris's Messages with the text
+   prefilled to one client; he sends, comes back, taps next */
+let QUEUE = [], QI = -1;
+function renderQueue() {
+  const c = QUEUE[QI];
+  $("#q-line").textContent = `Client ${QI + 1} of ${QUEUE.length} — ${c.first}`;
+  const body = `Hey ${c.first} — ${$("#blast-msg").value.trim()}`;
+  $("#q-open").href = `sms:${c.phone}?&body=${encodeURIComponent(body)}`;
+  $("#q-open").textContent = `Open text to ${c.first} →`;
+  $("#q-list").innerHTML = QUEUE.map((q, i) =>
+    `<span class="${i < QI ? "done" : i === QI ? "cur" : ""}">${i + 1}. ${esc(q.first)}</span>`
+  ).join(" · ");
+}
+function endQueue(msg) {
+  $("#queue").hidden = true;
+  $("#blast-status").textContent = msg;
+  toast(msg);
+}
+$("#queue-start").addEventListener("click", () => {
   const msg = $("#blast-msg").value.trim();
   if (!msg) { toast("Write a message first."); return; }
-  const n = new Set(ALL_BK.map(b => b.phone)).size;
-  if (!n) { toast("No clients to text yet."); return; }
-  if (!confirm(`Text this to all ${n} clients?\n\n"${msg}"`)) return;
-  const btn = $("#blast-send");
-  btn.disabled = true; btn.textContent = "Sending…";
-  try {
-    const r = await api("/api/admin/blast", { message: msg });
-    $("#blast-status").textContent = `Sent to ${r.sent} of ${r.total}${r.failed ? ` — ${r.failed} failed` : ""}.`;
-    toast(`Blast sent — ${r.sent}/${r.total}`);
-  } catch (e) {
-    $("#blast-status").textContent = e.message;
-    toast(e.message);
-  }
-  btn.disabled = false; btn.textContent = "Send to all clients";
+  const seen = new Map(); // dedupe by phone — latest booking's name wins
+  for (const b of ALL_BK) if (b.phone) seen.set(b.phone, b.name);
+  QUEUE = [...seen].map(([phone, name]) => ({ phone, first: (name || "").split(" ")[0] || "there" }));
+  if (!QUEUE.length) { toast("No clients to text yet."); return; }
+  QI = 0;
+  $("#queue").hidden = false;
+  renderQueue();
 });
+$("#q-next").addEventListener("click", () => {
+  if (++QI >= QUEUE.length) return endQueue(`Done — ${QUEUE.length} clients reached.`);
+  renderQueue();
+});
+$("#q-exit").addEventListener("click", () =>
+  endQueue(`Stopped at client ${QI + 1} of ${QUEUE.length}.`));
 
 /* ---------- clients ---------- */
 async function loadClients(){
