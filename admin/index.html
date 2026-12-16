@@ -94,7 +94,16 @@
     /* tap-through send queue — texts go from Chris's own Messages app */
     #queue { margin-top:14px; border-top:1px dashed var(--line); padding-top:14px; }
     #q-line { font-weight:700; color:var(--cream); margin-bottom:10px; }
-    #q-open { display:block; text-align:center; text-decoration:none; }
+    #q-open { display:block; position:relative; overflow:hidden; text-align:center;
+      text-decoration:none; text-transform:uppercase; cursor:pointer;
+      font-family:"Bebas Neue"; font-size:22px; letter-spacing:2px;
+      color:var(--cream); background:var(--red); border:1px solid var(--red);
+      border-radius:4px; padding:16px 14px 13px;
+      transition:transform .15s, background .2s; }
+    #q-open::before { content:""; position:absolute; top:0; left:0; right:0; height:4px;
+      background:repeating-linear-gradient(-55deg, var(--red2) 0 10px, var(--cream) 10px 20px); }
+    #q-open:hover { background:var(--red2); transform:translateY(-2px); }
+    #q-open:active { transform:translateY(1px) scale(.99); }
     #q-list { margin-top:12px; font-size:.8rem; color:var(--gray); line-height:1.8; }
     #q-list .done { opacity:.4; text-decoration:line-through; }
     #q-list .cur { color:var(--cream); font-weight:700; }
@@ -226,7 +235,7 @@
         </div>
         <div id="queue" hidden>
           <div id="q-line"></div>
-          <a id="q-open" class="btn-red" target="_blank" rel="noopener">Open text →</a>
+          <a id="q-open" target="_blank" rel="noopener">Send message →</a>
           <div class="row" style="margin-top:8px;gap:8px">
             <button id="q-next">Next →</button>
             <button id="q-exit">Done</button>
@@ -487,7 +496,7 @@ function renderQueue() {
   $("#q-line").textContent = `Client ${QI + 1} of ${QUEUE.length} — ${c.first}`;
   const body = `Hey ${c.first} — ${$("#blast-msg").value.trim()}`;
   $("#q-open").href = `sms:${c.phone}?&body=${encodeURIComponent(body)}`;
-  $("#q-open").textContent = `Open text to ${c.first} →`;
+  $("#q-open").textContent = `Send message to ${c.first} →`;
   $("#q-list").innerHTML = QUEUE.map((q, i) =>
     `<span class="${i < QI ? "done" : i === QI ? "cur" : ""}">${i + 1}. ${esc(q.first)}</span>`
   ).join(" · ");
