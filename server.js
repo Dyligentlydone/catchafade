@@ -400,9 +400,19 @@ app.get("/api/admin/openings", adminAuth, (req, res) => {
   if (!h || !svc) return res.json({ dateISO, closed: true, times: [] });
   const cutoff = dateISO === dayISO(now)
     ? now.getHours() * 60 + now.getMinutes() + (CONFIG.minLeadMinutes || 0) : -1;
+  // self-contained overlap check — same rules as the picker's slotsForDay
+  const overlap = (s1, e1, s2, e2) => s1 < e2 && s2 < e1;
+  const held = (t, mins) =>
+    [...bookings.values(), ...pendings.values()].some(b =>
+      (b.status === "booked" || b.status === "confirmed") &&
+      b.dateISO === dateISO && b.timeMin != null &&
+      overlap(t, t + mins, b.timeMin, b.timeMin + b.svc.mins)) ||
+    blocks.some(bl =>
+      bl.dateISO === dateISO &&
+      (bl.timeMin == null || overlap(t, t + mins, bl.timeMin, bl.timeMin + bl.mins)));
   const times = [];
   for (let t = h.open * 60; t + svc.mins <= h.close * 60; t += CONFIG.slotMinutes) {
-    if (t >= cutoff && !slotTaken(dateISO, t, svc.mins)) times.push(fmtMin(t));
+    if (t >= cutoff && !held(t, svc.mins)) times.push(fmtMin(t));
   }
   res.json({ dateISO, closed: false, times });
 });
