@@ -5,7 +5,7 @@
 
      POST /api/booking/start   — new client → Stripe card setup
                                  returning client → SMS code
-     POST /api/booking/verify  — confirm code → text Chris
+     POST /api/booking/verify  — confirm code → record booking
      POST /api/stripe/webhook  — card saved → text Chris
 
    Card data never touches this server — Stripe holds it.
@@ -112,6 +112,22 @@ async function confirmBooking(b, tag) {
   console.log(`[booked] ${b.name} · ${b.svc.name} · ${b.date} ${b.time} · ${tag}`);
 }
 
+// server-side slot claim — the picker grays out taken slots, but that's a
+// client-side courtesy: stale pages and simultaneous submits still collide.
+// bookings AND pendings (Stripe checkout in flight) both hold their slot;
+// only live statuses count — cancel/no-show frees it, same as the picker.
+function slotTaken(dateISO, timeMin, mins) {
+  if (!dateISO || timeMin == null) return false; // request services hold no slot
+  const overlap = (s1, e1, s2, e2) => s1 < e2 && s2 < e1;
+  const held = b =>
+    (b.status === "booked" || b.status === "confirmed") &&
+    b.dateISO === dateISO && b.timeMin != null &&
+    overlap(timeMin, timeMin + mins, b.timeMin, b.timeMin + b.svc.mins);
+  if ([...bookings.values(), ...pendings.values()].some(held)) return true;
+  return blocks.some(bl =>
+    bl.dateISO === dateISO &&
+    (bl.timeMin == null || overlap(timeMin, timeMin + mins, bl.timeMin, bl.timeMin + bl.mins)));
+}
 
 
 /* ---------- Stripe webhook (raw body — must come before express.json) ---------- */
@@ -157,9 +173,10 @@ app.get("/api/health", (req, res) => {
   res.json({ ok: true, stripe: !!stripe, sms: twilioReady });
 });
 
-// what the booking picker needs to gray out taken slots + time off
+// what the booking picker needs to gray out taken slots + time off —
+// pendings included so a slot in Stripe checkout already shows taken
 app.get("/api/availability", (req, res) => {
-  const booked = [...bookings.values()]
+  const booked = [...bookings.values(), ...pendings.values()]
     .filter(b => (b.status === "booked" || b.status === "confirmed") && b.dateISO && b.timeMin != null)
     .map(b => ({ dateISO: b.dateISO, timeMin: b.timeMin, mins: b.svc.mins }));
   res.json({ booked, blocked: blocks });
@@ -171,6 +188,9 @@ app.post("/api/booking/start", async (req, res) => {
   const phoneE164 = toE164(phone);
   if (!name || !svc || !date || !time || phoneE164.length < 8) {
     return res.status(400).json({ error: "missing or invalid fields" });
+  }
+  if (slotTaken(dateISO, timeMin, svc.mins)) {
+    return res.status(409).json({ error: "That slot was just taken — pick another time." });
   }
 
   const id = newId();
@@ -188,14 +208,17 @@ app.post("/api/booking/start", async (req, res) => {
     return res.json({ status: "sms_only", bookingId: id });
   }
 
+  // claim the slot BEFORE the Stripe await — otherwise a second request can
+  // pass slotTaken while this one is still talking to Stripe
+  pendings.set(id, booking);
+  setTimeout(() => pendings.delete(id), PENDING_TTL);
+
   try {
     const customer = await findOrCreateCustomer(phoneE164, name);
     booking.customerId = customer.id;
-    pendings.set(id, booking);
-    setTimeout(() => pendings.delete(id), PENDING_TTL);
 
-    // returning client — card already on file. The client sends their own
-    // booking text, which self-verifies: it comes from their real number.
+    // returning client — card already on file, booking lands in the
+    // dashboard with no further steps
     if (await hasSavedCard(customer.id)) {
       pendings.delete(id);
       bookings.set(id, booking);
@@ -390,19 +413,9 @@ app.get("/api/admin/openings", adminAuth, (req, res) => {
   if (!h || !svc) return res.json({ dateISO, closed: true, times: [] });
   const cutoff = dateISO === dayISO(now)
     ? now.getHours() * 60 + now.getMinutes() + (CONFIG.minLeadMinutes || 0) : -1;
-  // self-contained overlap check — same rules as the picker's slotsForDay
-  const overlap = (s1, e1, s2, e2) => s1 < e2 && s2 < e1;
-  const held = (t, mins) =>
-    [...bookings.values(), ...pendings.values()].some(b =>
-      (b.status === "booked" || b.status === "confirmed") &&
-      b.dateISO === dateISO && b.timeMin != null &&
-      overlap(t, t + mins, b.timeMin, b.timeMin + b.svc.mins)) ||
-    blocks.some(bl =>
-      bl.dateISO === dateISO &&
-      (bl.timeMin == null || overlap(t, t + mins, bl.timeMin, bl.timeMin + bl.mins)));
   const times = [];
   for (let t = h.open * 60; t + svc.mins <= h.close * 60; t += CONFIG.slotMinutes) {
-    if (t >= cutoff && !held(t, svc.mins)) times.push(fmtMin(t));
+    if (t >= cutoff && !slotTaken(dateISO, t, svc.mins)) times.push(fmtMin(t));
   }
   res.json({ dateISO, closed: false, times });
 });
