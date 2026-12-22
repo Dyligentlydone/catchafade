@@ -192,12 +192,12 @@
           <div class="booked" id="booked" hidden>
             <div class="booked-check">✓</div>
             <p class="booked-title">You're on the books.</p>
-            <p class="hint">Chris will text you to confirm your appointment.</p>
-            <a class="btn btn-red" id="sms-final" hidden>Send Booking Text</a>
+            <p class="hint" id="booked-when"></p>
+            <a class="btn btn-red" id="cal-link" target="_blank" rel="noopener" hidden>Add to calendar</a>
             <button type="button" class="btn btn-ghost" id="btn-again">Book another</button>
           </div>
-          <p class="hint">Send Booking opens your messages app with everything pre-typed to Chris — just press send.<br />
-          On a computer? <button type="button" class="copy-link" id="btn-copy">Copy the booking details</button> and text them to <span id="copy-phone">(909) 453-7819</span>.</p>
+          <p class="hint">Confirm Booking sends it straight to Chris — it shows up on his calendar instantly.<br />
+          Need to change something later? Call or text <span id="step4-phone"></span>.</p>
         </div>
 
         <!-- controls -->

@@ -115,7 +115,7 @@ function renderInfo() {
   $("#city-chips").innerHTML = CONFIG.cities.map(c => `<span class="chip chip-sm">${c}</span>`).join("");
   $("#phone-link").href = "sms:" + CONFIG.phone;
   $("#phone-link").textContent = "Text " + CONFIG.phoneDisplay;
-  $("#copy-phone").textContent = CONFIG.phoneDisplay;
+  $("#step4-phone").textContent = CONFIG.phoneDisplay;
   $("#ig-link").href = "https://instagram.com/" + CONFIG.instagram;
   $("#ig-link").textContent = "@" + CONFIG.instagram;
   $("#ig-more").href = "https://instagram.com/" + CONFIG.instagram;
@@ -301,25 +301,10 @@ function renderSummary() {
     </dl>`;
 }
 
-function bookingMessage() {
-  const svc = serviceById(state.service);
-  const p = bookingPayload();
-  return [
-    `NEW BOOKING — ${CONFIG.shopName}`,
-    ``,
-    `WHEN:    ${p.date} · ${p.time}`,
-    `SERVICE: ${svc.name} · $${svc.price}${svc.priceNote || ""}`,
-    `CLIENT:  ${p.name}`,
-    `PHONE:   ${p.phone}`,
-    p.notes ? `NOTES:   ${p.notes}` : null,
-    p.address ? `ADDR:    ${p.address}` : null,
-  ].filter(Boolean).join("\n");
-}
-
 function setLoading(on) {
   const btn = $("#btn-next");
   btn.disabled = on;
-  btn.textContent = on ? "Working…" : (state.otpShown ? "Verify & Book" : "Send Booking");
+  btn.textContent = on ? "Working…" : (state.otpShown ? "Verify & Book" : "Confirm Booking");
 }
 
 function showOtp(devCode) {
@@ -334,12 +319,34 @@ function showOtp(devCode) {
     : "We texted you a code — enter it to finish.");
 }
 
-function showBooked() {
+// Google Calendar "add event" link — request services have no fixed
+// slot, so they get no link (Chris confirms their time by text)
+function gcalLink(p, svc) {
+  if (p.timeMin == null || !p.dateISO) return null;
+  const pad = n => String(n).padStart(2, "0");
+  const [y, mo, d] = p.dateISO.split("-");
+  const t = m => `${y}${mo}${d}T${pad(Math.floor(m / 60))}${pad(m % 60)}00`;
+  const q = new URLSearchParams({
+    action: "TEMPLATE", ctz: "America/Los_Angeles",
+    text: `${svc.name} — ${CONFIG.shopName}`,
+    dates: `${t(p.timeMin)}/${t(p.timeMin + svc.mins)}`,
+    details: `Booked at ${CONFIG.shopName}. Need to change? Call or text ${CONFIG.phoneDisplay}.`,
+  });
+  return `https://calendar.google.com/calendar/render?${q}`;
+}
+
+function showBooked(p = bookingPayload(), svc = serviceById(state.service)) {
   $("#summary").hidden = true;
   $("#otp-box").hidden = true;
   $("#policy-note").hidden = true;
-  $("#booked").hidden = false;
   $(".book-controls").style.display = "none";
+  $("#booked-when").textContent = !svc || svc.request
+    ? `${p.date} — Chris will text you to lock in your exact time.`
+    : `${p.date} · ${p.time} — ${svc.name}`;
+  const link = svc && !svc.request ? gcalLink(p, svc) : null;
+  $("#cal-link").hidden = !link;
+  if (link) $("#cal-link").href = link;
+  $("#booked").hidden = false;
 }
 
 function resetBooking() {
@@ -350,21 +357,13 @@ function resetBooking() {
   $("#summary").classList.remove("dimmed");
   $("#policy-note").hidden = false;
   $("#booked").hidden = true;
-  $("#sms-final").hidden = true;
+  $("#cal-link").hidden = true;
   $(".book-controls").style.display = "";
   $("#f-notes").value = "";
   $("#f-addr").value = "";
   renderDates();
   $("#time-grid").innerHTML = `<p class="hint">Pick a day first.</p>`;
   goTo(1);
-}
-
-// Booking goes out as a text from the client's own phone — free, no accounts,
-// and Chris gets a real number he can reply to directly.
-function fallbackSmsBook() {
-  const url = `sms:${CONFIG.phone}?&body=${encodeURIComponent(bookingMessage())}`;
-  window.location.href = url;
-  toast("Opening your messages — just press send.");
 }
 
 async function submitBooking() {
@@ -378,27 +377,37 @@ async function submitBooking() {
     const data = await r.json().catch(() => ({}));
     setLoading(false);
     if (!r.ok) {
-      if (r.status === 503) { fallbackSmsBook(); return; }
-      toast(data.error || "Something went wrong — try again.");
+      if (r.status === 409) {
+        // slot got taken mid-booking — pull fresh availability, bounce them
+        // back to the picker with their day still selected
+        const a = await fetch("/api/availability").then(x => x.json()).catch(() => null);
+        if (a) AVAIL = a;
+        state.time = null;
+        renderDates();
+        goTo(2);
+        toast(data.error || "That slot was just taken — pick another time.");
+        return;
+      }
+      toast(`Something went wrong — call or text ${CONFIG.phoneDisplay} to book.`);
       return;
     }
     if (data.status === "checkout") {
-      // stash the finished booking text — the page reloads after Stripe
-      // redirects back, so we rebuild the sms: link from storage
-      localStorage.setItem("cafc_sms", bookingMessage());
-      toast("One quick step — add a card (never charged), then your booking text goes out.");
+      // stash the booking — the page reloads after Stripe redirects back,
+      // and we rebuild the confirmation screen from it
+      localStorage.setItem("cafc_book", JSON.stringify(bookingPayload()));
+      toast("One quick step — add a card (never charged) to lock it in.");
       location.href = data.url;
-    } else {
-      // card already on file or SMS-only — mark the slot taken + go to the text
-      const p = bookingPayload();
-      if (p.timeMin != null) {
-        AVAIL.booked.push({ dateISO: p.dateISO, timeMin: p.timeMin, mins: serviceById(state.service).mins });
-      }
-      fallbackSmsBook();
+      return;
     }
+    // booked — lands on Chris's calendar instantly, no texting needed
+    const p = bookingPayload();
+    if (p.timeMin != null) {
+      AVAIL.booked.push({ dateISO: p.dateISO, timeMin: p.timeMin, mins: serviceById(state.service).mins });
+    }
+    showBooked(p);
   } catch {
     setLoading(false);
-    fallbackSmsBook();
+    toast(`Couldn't reach the booking system — call or text ${CONFIG.phoneDisplay}.`);
   }
 }
 
@@ -437,7 +446,7 @@ function goTo(step) {
     s.classList.toggle("is-done", n < step);
   });
   $("#btn-back").disabled = step === 1;
-  $("#btn-next").textContent = step === 4 ? "Send Booking" : "Continue";
+  $("#btn-next").textContent = step === 4 ? "Confirm Booking" : "Continue";
   if (step === 2 && state.date) renderTimes(new Date(state.date));
   if (step === 3) {
     $("#f-addr-wrap").hidden = !serviceById(state.service)?.needsAddress;
@@ -529,14 +538,6 @@ $("#btn-back").addEventListener("click", () => {
   if (state.step > 1) goTo(state.step - 1);
 });
 $("#btn-again").addEventListener("click", resetBooking);
-$("#btn-copy").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText(bookingMessage());
-    toast("Booking details copied — paste them in a text to Chris.");
-  } catch {
-    toast("Couldn't copy — take a screenshot of the summary instead.");
-  }
-});
 ["f-name", "f-phone", "f-addr", "f-code"].forEach(id => {
   $("#" + id).addEventListener("input", e => e.target.classList.remove("is-error"));
 });
@@ -547,28 +548,17 @@ $$(".field input").forEach(i => i.addEventListener("input", () => {
 
 
 /* ---------- landing back from Stripe ---------- */
-function showSendSms(url) {
-  // jump straight to panel 4's success state with a send-text button
-  $$(".panel").forEach(p => p.classList.toggle("is-active", +p.dataset.panel === 4));
+// the page reloaded, so the confirmation is rebuilt from the stashed
+// booking payload — straight to the booked state, no text needed
+function showBookedReturn(p) {
+  $$(".panel").forEach(el => el.classList.toggle("is-active", +el.dataset.panel === 4));
   $$(".step").forEach(s => {
     const n = +s.dataset.stepDot;
     s.classList.toggle("is-active", n === 4);
     s.classList.toggle("is-done", n < 4);
   });
-  $("#summary").hidden = true;
-  $("#policy-note").hidden = true;
-  $("#otp-box").hidden = true;
-  const bk = $("#booked");
-  bk.hidden = false;
-  bk.querySelector(".booked-title").textContent = "Card saved ✓";
-  bk.querySelector(".hint").textContent = "Last step — send Chris your booking text.";
-  const a = $("#sms-final");
-  a.href = url;
-  a.hidden = false;
-  $(".book-controls").style.display = "none";
+  showBooked(p, serviceById(p.serviceId));
   document.getElementById("book").scrollIntoView({ behavior: "smooth" });
-  // on touch devices, offer the messages app immediately too
-  if (matchMedia("(pointer: coarse)").matches) location.href = url;
 }
 
 function handleReturnParams() {
@@ -577,14 +567,13 @@ function handleReturnParams() {
   if (!b) return;
   history.replaceState(null, "", location.pathname);
   if (b === "card-saved") {
-    const msg = localStorage.getItem("cafc_sms");
-    localStorage.removeItem("cafc_sms");
-    if (msg) {
-      showSendSms(`sms:${CONFIG.phone}?&body=${encodeURIComponent(msg)}`);
-    } else {
-      toast("Card saved ✓ — send your booking text to finish.");
-      document.getElementById("book").scrollIntoView({ behavior: "smooth" });
-    }
+    const raw = localStorage.getItem("cafc_book");
+    localStorage.removeItem("cafc_book");
+    try {
+      if (raw) return showBookedReturn(JSON.parse(raw));
+    } catch {}
+    toast("Card saved ✓ — you're on the books.");
+    document.getElementById("book").scrollIntoView({ behavior: "smooth" });
   } else if (b === "cancelled") {
     toast("Card setup was cancelled — your booking isn't confirmed yet.");
     document.getElementById("book").scrollIntoView({ behavior: "smooth" });

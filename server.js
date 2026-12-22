@@ -106,22 +106,12 @@ async function hasSavedCard(customerId) {
   const pms = await stripe.paymentMethods.list({ customer: customerId, type: "card" });
   return pms.data.length > 0;
 }
-function bookingText(b, tag) {
-  return [
-    `Booking — ${CONFIG.shopName}`,
-    `Name: ${b.name}`,
-    `Phone: ${b.phone}`,
-    `Service: ${b.svc.name} ($${b.svc.price}${b.svc.priceNote || ""}, ~${b.svc.mins} min)`,
-    `When: ${b.date} at ${b.time}`,
-    b.address ? `Address: ${b.address}` : null,
-    b.notes ? `Notes: ${b.notes}` : null,
-    `Card: ${tag}`,
-  ].filter(Boolean).join("\n");
-}
+// bookings land silently in the dashboard — Chris asked for no texts per
+// booking, so this just logs (sendSms to BARBER_PHONE removed)
 async function confirmBooking(b, tag) {
-  await sendSms(BARBER_PHONE, bookingText(b, tag));
   console.log(`[booked] ${b.name} · ${b.svc.name} · ${b.date} ${b.time} · ${tag}`);
 }
+
 
 
 /* ---------- Stripe webhook (raw body — must come before express.json) ---------- */

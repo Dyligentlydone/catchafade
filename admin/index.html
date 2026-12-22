@@ -57,6 +57,7 @@
     .b-charged,.b-paid { background:rgba(60,160,60,.15); color:var(--green); border:1px solid #3a6b3a; }
     .b-no_show,.b-refunded { background:rgba(211,31,38,.18); color:var(--red2); border:1px solid #6b2020; }
     .b-cancelled { background:var(--panel2); color:var(--gray); border:1px solid var(--line); }
+    .b-new { background:rgba(215,183,63,.14); color:#d7b73f; border:1px solid #a08520; margin-left:6px; }
     .bk-meta { color:var(--dim); font-size:14px; margin:8px 0 4px; line-height:1.6; }
     .bk-meta a { color:var(--cream); text-decoration:none; border-bottom:1px solid var(--red); }
     .bk-notes { color:var(--gray); font-size:13px; font-style:italic; }
@@ -306,13 +307,14 @@ document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () =>
 const STATUS_LABEL = { booked:"New", confirmed:"Confirmed", charged:"Charged",
   paid:"Paid", refunded:"Refunded", no_show:"No-show", cancelled:"Cancelled" };
 
+const isNew = b => b.createdAt && Date.now() - Date.parse(b.createdAt) < 864e5;
 function card(b){
   const done = b.status !== "booked" && b.status !== "confirmed";
   const paidCents = b.chargedCents || b.paidCents;
   return `<div class="card">
     <div class="bk-top">
       <span class="bk-name">${esc(b.name)}</span>
-      <span class="badge b-${b.status}">${STATUS_LABEL[b.status]}${paidCents?` · $${(paidCents/100).toFixed(0)}`:""}</span>
+      <span class="badge b-${b.status}">${STATUS_LABEL[b.status]}${paidCents?` · $${(paidCents/100).toFixed(0)}`:""}</span>${isNew(b) ? `<span class="badge b-new">NEW</span>` : ""}
     </div>
     <div class="bk-meta">
       ${esc(b.svc.name)} — $${b.svc.price}${b.svc.priceNote||""}${b.firstTimer ? ` <b style="color:#d7b73f">1ST −50%</b>` : ""}<br>
@@ -342,15 +344,20 @@ function card(b){
 }
 
 let ALL_BK = [], BLOCKS = [];
+const SEEN = new Set(); // booking ids already shown — poll watches for new ones
 
 async function load(){
   const data = await api("/api/admin/bookings");
   ALL_BK = data.bookings;
+  data.bookings.forEach(b => SEEN.add(b.id));
   feeText = data.noShowFee || feeText;
   $("#sub-line").textContent = data.stripe ? "Admin dashboard · Stripe connected"
                                           : "Admin dashboard · Stripe NOT connected";
   const up = data.bookings.filter(b => b.status === "booked" || b.status === "confirmed");
   const done = data.bookings.filter(b => b.status !== "booked" && b.status !== "confirmed");
+  const needsConfirm = up.filter(b => b.status === "booked").length;
+  document.querySelector('[data-tab="bookings"]').textContent =
+    `Bookings${needsConfirm ? ` · ${needsConfirm}` : ""}`;
   $("#stats").innerHTML =
     `<div class="stat"><b>$${data.stats.week}</b><span>This week</span></div>` +
     `<div class="stat"><b>$${data.stats.today}</b><span>Today</span></div>` +
@@ -405,6 +412,31 @@ window.setStatus = async (id, s) => {
   try { await api("/api/admin/status", { bookingId:id, status:s }); load(); }
   catch (e) { toast(e.message); }
 };
+
+/* new-booking watch — bookings land silently now (no text to Chris),
+   so the dashboard polls and pings when one comes in while it's open */
+function ping() {
+  try {
+    const ctx = ping.c || (ping.c = new (window.AudioContext || window.webkitAudioContext)());
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.connect(g); g.connect(ctx.destination);
+    o.type = "sine"; o.frequency.value = 880; g.gain.value = .05;
+    o.start(); g.gain.exponentialRampToValueAtTime(.0001, ctx.currentTime + .4);
+    o.stop(ctx.currentTime + .45);
+  } catch {}
+}
+setInterval(async () => {
+  if (!KEY) return;
+  try {
+    const data = await api("/api/admin/bookings");
+    const fresh = data.bookings.filter(b => !SEEN.has(b.id));
+    if (!fresh.length) return;
+    fresh.forEach(b => SEEN.add(b.id));
+    ping();
+    toast(`New booking — ${fresh.map(b => b.name).join(", ")}`);
+    load();
+  } catch {}
+}, 30000);
 
 /* ---------- calendar ---------- */
 let calCursor = new Date(); calCursor.setDate(1);
